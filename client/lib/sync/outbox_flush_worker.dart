@@ -4,8 +4,11 @@
 /// `applied` / `duplicate` delete the row. Retriable failures back off
 /// `1s → 2s → 4s → 8s → 16s → 30s` with ±20% jitter. HTTP 429 waits
 /// `Retry-After` and does not count toward the dead-letter ceiling.
-/// Six non-429 failures, or one non-retriable status (400/403/409),
-/// mark the row with [outboxDeadLetterPrefix]. HTTP 401 pauses
+/// Transport failures (`statusCode == 0`: no HTTP response, timeout,
+/// refresh network failure) back off the same way and never count.
+/// Six counted failures — the server responded with 5xx or an unknown
+/// result — or one non-retriable status (400/403/409), mark the row
+/// with [outboxDeadLetterPrefix]. HTTP 401 pauses
 /// automatic flushes until [clearAuthPause] (a new session) or a
 /// manual attempt. The sync client refreshes once and retries once
 /// before that 401 is visible here. A pass with no bearer throws
@@ -382,7 +385,10 @@ class OutboxFlushWorker {
       final dead = await outbox.recordSyncFailure(
         row.id,
         message: e.toString(),
-        towardDeadLetter: true,
+        // statusCode 0 never reached the server (transport, timeout,
+        // or refresh network failure). It still increments attempts
+        // and backs off. 5xx still counts toward the ceiling.
+        towardDeadLetter: e.statusCode != 0,
       );
       if (dead) {
         deadLettered += 1;
