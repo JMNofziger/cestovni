@@ -1,10 +1,12 @@
 import 'dart:convert';
 
+import 'package:cestovni/db/app_database.dart';
 import 'package:cestovni/db/repositories/fill_ups_repository.dart';
 import 'package:cestovni/db/repositories/outbox_repository.dart';
 import 'package:cestovni/db/repositories/vehicles_repository.dart';
 import 'package:cestovni/sync/outbox_flush_worker.dart';
 import 'package:cestovni/sync/sync_client.dart';
+import 'package:drift/drift.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -225,6 +227,241 @@ void main() {
       expect(calls, 0);
     });
   });
+
+  group('offline (CES-106)', () {
+    test('transport failure x20 never dead-letters', () async {
+      final db = openInMemoryDb();
+      addTearDown(db.close);
+      final outbox = OutboxRepository(db);
+      await _seedOffline(db);
+      final mock = MockClient((req) async {
+        throw http.ClientException('offline');
+      });
+      final client = SyncClient(
+        baseUrl: 'http://127.0.0.1:8787',
+        bearerToken: 't',
+        httpClient: mock,
+      );
+      addTearDown(client.close);
+      final now = DateTime.utc(2026, 10, 20, 12);
+      final worker = OutboxFlushWorker(
+        outbox: outbox,
+        client: client,
+        clock: () => now,
+        randomUnit: () => 0.5,
+      );
+
+      for (var i = 0; i < 20; i++) {
+        final report = await worker.flushOnce();
+        expect(report.deadLettered, 0);
+        expect(report.retriable, 1);
+      }
+
+      final row = (await db.select(db.outbox).get()).single;
+      expect(row.lastError, isNot(startsWith(outboxDeadLetterPrefix)));
+      expect(row.attempts, 20);
+      expect(await outbox.pendingBatch(), hasLength(1));
+    });
+
+    test('applied result after transport failures deletes the row', () async {
+      final db = openInMemoryDb();
+      addTearDown(db.close);
+      final outbox = OutboxRepository(db);
+      await _seedOffline(db);
+      var calls = 0;
+      final mock = MockClient((req) async {
+        calls += 1;
+        if (calls <= 20) {
+          throw http.ClientException('offline');
+        }
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        final mutationId =
+            (body['mutations'] as List).first['mutation_id'] as String;
+        return http.Response(
+          jsonEncode({
+            'results': [
+              {
+                'mutation_id': mutationId,
+                'row_id': '22222222-2222-4222-8222-222222222222',
+                'row_version': 1,
+                'server_updated_at': '2026-10-20T12:00:01Z',
+                'status': 'applied',
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final client = SyncClient(
+        baseUrl: 'http://127.0.0.1:8787',
+        bearerToken: 't',
+        httpClient: mock,
+      );
+      addTearDown(client.close);
+      final now = DateTime.utc(2026, 10, 20, 12);
+      final worker = OutboxFlushWorker(
+        outbox: outbox,
+        client: client,
+        clock: () => now,
+        randomUnit: () => 0.5,
+      );
+
+      for (var i = 0; i < 20; i++) {
+        final report = await worker.flushOnce();
+        expect(report.deadLettered, 0);
+        expect(report.retriable, 1);
+      }
+      expect(await outbox.pendingBatch(), hasLength(1));
+
+      final recovered = await worker.flushOnce();
+      expect(recovered.accepted, 1);
+      expect(recovered.deadLettered, 0);
+      expect(calls, 21);
+      expect(await db.select(db.outbox).get(), isEmpty);
+    });
+
+    test(
+      'refresh network failure x20 never dead-letters or pauses auth',
+      () async {
+        await _expectRefreshStaysPending(
+          refresh: () async {
+            throw const SyncHttpError(
+              statusCode: 0,
+              message: 'offline',
+              retriable: true,
+            );
+          },
+        );
+        await _expectRefreshStaysPending(
+          refresh: () async {
+            throw Exception('offline');
+          },
+        );
+      },
+    );
+
+    // dead_letter_test.dart does not cover this ceiling.
+    test('six 503s still dead-letter on the sixth flush', () async {
+      final db = openInMemoryDb();
+      addTearDown(db.close);
+      final outbox = OutboxRepository(db);
+      await _seedOffline(db);
+      final mock = MockClient((req) async => http.Response('upstream', 503));
+      final client = SyncClient(
+        baseUrl: 'http://127.0.0.1:8787',
+        bearerToken: 't',
+        httpClient: mock,
+      );
+      addTearDown(client.close);
+      final now = DateTime.utc(2026, 10, 20, 12);
+      final worker = OutboxFlushWorker(
+        outbox: outbox,
+        client: client,
+        clock: () => now,
+        randomUnit: () => 0.5,
+      );
+
+      for (var i = 0; i < 5; i++) {
+        final report = await worker.flushOnce();
+        expect(report.deadLettered, 0);
+        expect(report.retriable, 1);
+      }
+      final sixth = await worker.flushOnce();
+      expect(sixth.deadLettered, 1);
+      final row = (await db.select(db.outbox).get()).single;
+      expect(row.lastError, startsWith(outboxDeadLetterPrefix));
+      expect(await outbox.pendingBatch(), isEmpty);
+    });
+
+    test('five 503s then ten transport failures stay pending; '
+        'the next 503 dead-letters', () async {
+      final db = openInMemoryDb();
+      addTearDown(db.close);
+      final outbox = OutboxRepository(db);
+      await _seedOffline(db);
+      var calls = 0;
+      final mock = MockClient((req) async {
+        calls += 1;
+        if (calls <= 5 || calls == 16) {
+          return http.Response('upstream', 503);
+        }
+        throw http.ClientException('offline');
+      });
+      final client = SyncClient(
+        baseUrl: 'http://127.0.0.1:8787',
+        bearerToken: 't',
+        httpClient: mock,
+      );
+      addTearDown(client.close);
+      final now = DateTime.utc(2026, 10, 20, 12);
+      final worker = OutboxFlushWorker(
+        outbox: outbox,
+        client: client,
+        clock: () => now,
+        randomUnit: () => 0.5,
+      );
+
+      for (var i = 0; i < 15; i++) {
+        final report = await worker.flushOnce();
+        expect(report.deadLettered, 0, reason: 'flush ${i + 1}');
+        expect(report.retriable, 1, reason: 'flush ${i + 1}');
+      }
+      expect(await outbox.pendingBatch(), hasLength(1));
+      final before = (await db.select(db.outbox).get()).single;
+      expect(before.lastError, isNot(startsWith(outboxDeadLetterPrefix)));
+
+      final last = await worker.flushOnce();
+      expect(last.deadLettered, 1);
+      expect(calls, 16);
+      final row = (await db.select(db.outbox).get()).single;
+      expect(row.lastError, startsWith(outboxDeadLetterPrefix));
+      expect(await outbox.pendingBatch(), isEmpty);
+    });
+
+    test('backoff holds after a transport failure', () async {
+      final db = openInMemoryDb();
+      addTearDown(db.close);
+      final outbox = OutboxRepository(db);
+      await _seedOffline(db);
+      var calls = 0;
+      final mock = MockClient((req) async {
+        calls += 1;
+        throw http.ClientException('offline');
+      });
+      final client = SyncClient(
+        baseUrl: 'http://127.0.0.1:8787',
+        bearerToken: 't',
+        httpClient: mock,
+      );
+      addTearDown(client.close);
+      var now = DateTime.utc(2026, 10, 20, 12);
+      final worker = OutboxFlushWorker(
+        outbox: outbox,
+        client: client,
+        clock: () => now,
+        randomUnit: () => 0.5,
+      );
+
+      final first = await worker.flushOnce();
+      expect(first.retriable, 1);
+      expect(first.deadLettered, 0);
+      expect(calls, 1);
+
+      final held = await worker.flushOnce(manual: false);
+      expect(calls, 1);
+      expect(held.sent, 0);
+      expect(held.lastError, contains('backoff until'));
+
+      // randomUnit 0.5 is the exact 1s base. isBefore lets the call
+      // through once the clock reaches that instant.
+      now = now.add(const Duration(seconds: 1));
+      final again = await worker.flushOnce(manual: false);
+      expect(calls, 2);
+      expect(again.retriable, 1);
+      expect(again.deadLettered, 0);
+    });
+  });
 }
 
 Future<void> _dropVehicleOutbox(dynamic db) {
@@ -232,4 +469,62 @@ Future<void> _dropVehicleOutbox(dynamic db) {
     'DELETE FROM outbox WHERE "table" = ?',
     ['vehicles'],
   );
+}
+
+Future<void> _seedOffline(AppDatabase db) {
+  return db
+      .into(db.outbox)
+      .insert(
+        OutboxCompanion.insert(
+          mutationId: '11111111-1111-4111-8111-111111111111',
+          table_: 'fill_ups',
+          op: 'insert',
+          rowId: '22222222-2222-4222-8222-222222222222',
+          payloadJson: const Value(
+            '{"id":"22222222-2222-4222-8222-222222222222"}',
+          ),
+          enqueuedAt: '2026-10-20T12:00:00.000Z',
+        ),
+      );
+}
+
+/// Twenty refresh failures that surface as `statusCode: 0`.
+Future<void> _expectRefreshStaysPending({
+  required Future<void> Function() refresh,
+}) async {
+  final db = openInMemoryDb();
+  final outbox = OutboxRepository(db);
+  final mock = MockClient((req) async => http.Response('no', 401));
+  final client = SyncClient(
+    baseUrl: 'http://127.0.0.1:8787',
+    bearerToken: 't',
+    httpClient: mock,
+    refreshOnUnauthorized: refresh,
+  );
+  try {
+    await _seedOffline(db);
+    final now = DateTime.utc(2026, 10, 20, 12);
+    final worker = OutboxFlushWorker(
+      outbox: outbox,
+      client: client,
+      clock: () => now,
+      randomUnit: () => 0.5,
+    );
+
+    for (var i = 0; i < 20; i++) {
+      final report = await worker.flushOnce();
+      expect(report.deadLettered, 0, reason: 'flush ${i + 1}');
+      expect(report.retriable, 1, reason: 'flush ${i + 1}');
+      expect(report.authPaused, isFalse);
+      expect(worker.authPaused, isFalse);
+    }
+
+    final row = (await db.select(db.outbox).get()).single;
+    expect(row.lastError, isNot(startsWith(outboxDeadLetterPrefix)));
+    expect(row.attempts, 20);
+    expect(await outbox.pendingBatch(), hasLength(1));
+  } finally {
+    client.close();
+    await db.close();
+  }
 }
