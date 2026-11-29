@@ -5,6 +5,7 @@ RUN npm ci --omit=dev
 COPY server/api/src/ src/
 COPY server/api/scripts/ scripts/
 COPY db/migrations/ db/migrations/
+COPY server/api/test-support/ test-support/
 ENV MIGRATIONS_DIR=/app/db/migrations
 USER node
 EXPOSE 8080
