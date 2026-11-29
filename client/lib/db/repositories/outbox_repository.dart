@@ -18,7 +18,9 @@
 /// repo, inside the same Drift transaction.
 ///
 /// Rows whose `last_error` starts with [outboxDeadLetterPrefix] have
-/// exhausted non-429 retries (or hit a non-retriable HTTP status).
+/// exhausted counted retries — the server responded with a failure
+/// that counts — or hit a non-retriable HTTP status. Transport
+/// failures and HTTP 429 do not exhaust that ceiling.
 /// [pendingBatch] skips them. CES-45 owns the user-facing list.
 library;
 
@@ -218,8 +220,12 @@ class OutboxRepository {
 
   /// Record one sync failure.
   ///
-  /// [towardDeadLetter] is false for HTTP 429: `attempts` still
-  /// increments, but those tries never cross the 6-failure ceiling.
+  /// [towardDeadLetter] is false for HTTP 429 and for transport
+  /// failures (`statusCode == 0`: no HTTP response, timeout, or a
+  /// refresh network failure). `attempts` still increments, but those
+  /// tries never cross the 6-failure ceiling. The stored `n429=`
+  /// prefix is the persisted count of counted failures. Do not rename
+  /// it; existing installs already have it in `last_error`.
   /// Returns true when this call moved the row to the dead-letter mark.
   Future<bool> recordSyncFailure(
     int id, {

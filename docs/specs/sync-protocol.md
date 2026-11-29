@@ -148,7 +148,7 @@ Response:
 ## Ordering and retry semantics
 
 - **Ordering:** `row_version ASC` is the only ordering contract. `updated_at` ties are possible and must not be used by clients.
-- **Retries:** exponential backoff `1s → 2s → 4s → 8s → 16s → 30s` (capped) with ±20% jitter; no retry on `error.retriable = false`; max **6** retries before moving to dead-letter.
+- **Retries:** exponential backoff `1s → 2s → 4s → 8s → 16s → 30s` (capped) with ±20% jitter; no retry on `error.retriable = false`. Only failures where the server responded (5xx and unknown results) count toward the six; the sixth counted failure moves the row to dead-letter. Transport failures (no HTTP response, timeout, refresh network failure) and 429 back off and never dead-letter.
 - **Cursor safety:** clients commit the new cursor only after durable write of the page's rows; a mid-page crash replays the same page, deduped by `(id, row_version)` on the client.
 - **Clock skew:** irrelevant to protocol decisions; server-side `row_version` is the truth.
 - **Rate limits (429 semantics):**
@@ -179,7 +179,7 @@ Multiple amendments queued before the first upload succeeds are **coalesced** cl
 
 Non-retriable failures (`400`, `403`, `409`, validation-class `4xx`) and exhausted-retry failures move the outbox row to a **local dead-letter list** — a view on `outbox` filtered by `attempts >= max_retries OR last_error.retriable = false`.
 
-The Android client encodes that list in `outbox.last_error` with the prefix `dead-letter: `. A row is on the list when the prefix is present. That covers an immediate non-retriable HTTP status (`attempts` may be 1) and the sixth non-429 failure. `attempts >= 6` alone is not the filter. Retry clears the prefix and resets `attempts` to 0, keeping `mutation_id`. Discard hard-deletes the outbox row. An `insert` also writes client-only `backup_marks` so Settings can show the domain row as not backed up. The domain row stays.
+The Android client encodes that list in `outbox.last_error` with the prefix `dead-letter: `. A row is on the list when the prefix is present. That covers an immediate non-retriable HTTP status (`attempts` may be 1) and the sixth counted failure. `attempts >= 6` alone is not the filter. Retry clears the prefix and resets `attempts` to 0, keeping `mutation_id`. Discard hard-deletes the outbox row. An `insert` also writes client-only `backup_marks` so Settings can show the domain row as not backed up. The domain row stays.
 
 ### Contract
 
