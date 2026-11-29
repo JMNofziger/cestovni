@@ -1,0 +1,41 @@
+# Portal consumption tests (CES-109).
+#
+# Pull requests that touch the portal library, the shared math fixtures,
+# or this workflow. Client-only PRs do not run this job.
+#
+# Type-check and build join this same job when the portal scaffold
+# (CES-108) adds those scripts. They are not steps yet.
+
+name: portal-tests
+
+on:
+  pull_request:
+    paths:
+      - 'portal/**'
+      - 'tests/math/**'
+      - '.github/workflows/portal-tests.yml'
+
+concurrency:
+  group: portal-tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portal-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: portal
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: portal/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: npm test
