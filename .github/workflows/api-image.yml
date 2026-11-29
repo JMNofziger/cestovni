@@ -1,0 +1,102 @@
+# Build the API image, migrate a Postgres 15 service from inside it, and boot.
+# The image is not pushed. Every secret below is a fake CI value.
+
+name: api-image
+
+on:
+  workflow_dispatch:
+
+  pull_request:
+    paths:
+      - 'server/api/**'
+      - 'db/migrations/**'
+      - '.github/workflows/api-image.yml'
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:15
+        env:
+          POSTGRES_DB: cestovni_test
+          POSTGRES_USER: cestovni_test
+          POSTGRES_PASSWORD: testpass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cestovni_test -d cestovni_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build the image
+        run: docker build -f server/api/Dockerfile -t cestovni-api:ci .
+
+      - name: non-root
+        run: |
+          set -euo pipefail
+          uid=$(docker run --rm --entrypoint id cestovni-api:ci -u)
+          echo "uid=${uid}"
+          test "$uid" != "0"
+
+      - name: contents
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh cestovni-api:ci -c 'test ! -e /app/test-support && test ! -e /app/test && test -f /app/db/migrations/0001_init.sql && test -f /app/db/migrations/0002_identity.sql && test -z "$(find /app -name ".env*" -not -path "*/node_modules/*")"'
+
+      - name: migrate
+        env:
+          DATABASE_URL: postgresql://cestovni_test:testpass@127.0.0.1:5432/cestovni_test
+        run: |
+          set -euo pipefail
+          docker run --rm --network host -e DATABASE_URL="$DATABASE_URL" cestovni-api:ci node scripts/migrate.js | tee /tmp/migrate-first.txt
+          grep -F 'migrate: 2 applied, 0 already recorded' /tmp/migrate-first.txt
+          docker run --rm --network host -e DATABASE_URL="$DATABASE_URL" cestovni-api:ci node scripts/migrate.js | tee /tmp/migrate-second.txt
+          grep -F 'migrate: 0 applied, 2 already recorded' /tmp/migrate-second.txt
+
+      - name: boot refusal
+        run: |
+          set +e
+          docker run --rm cestovni-api:ci >/tmp/boot-refusal.out 2>/tmp/boot-refusal.err
+          code=$?
+          set -e
+          echo "exit=${code}"
+          cat /tmp/boot-refusal.err
+          test "$code" -eq 1
+          test "$(cat /tmp/boot-refusal.err)" = "JWT_SECRET is required"
+
+      - name: boot
+        env:
+          DATABASE_URL: postgresql://cestovni_test:testpass@127.0.0.1:5432/cestovni_test
+          JWT_SECRET: ci-fake-jwt-secret-ces-102-0123456789
+          AUTH_ISSUER_URL: http://127.0.0.1:8080
+          GOOGLE_CLIENT_ID: ci-fake-google-client
+          GOOGLE_CLIENT_SECRET: ci-fake-google-secret
+        run: |
+          set -euo pipefail
+          docker run -d --network host --name api \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e JWT_SECRET="$JWT_SECRET" \
+            -e AUTH_ISSUER_URL="$AUTH_ISSUER_URL" \
+            -e GOOGLE_CLIENT_ID="$GOOGLE_CLIENT_ID" \
+            -e GOOGLE_CLIENT_SECRET="$GOOGLE_CLIENT_SECRET" \
+            cestovni-api:ci
+          body=""
+          for _ in $(seq 1 30); do
+            body=$(curl -sf http://127.0.0.1:8080/healthz || true)
+            if [[ "$body" == '{"ok":true}' ]]; then
+              echo "$body"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "healthz body: ${body}" >&2
+          docker logs api >&2
+          exit 1
+
+      - name: remove api container
+        if: always()
+        run: docker rm -f api
