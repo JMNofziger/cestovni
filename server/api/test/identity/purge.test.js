@@ -203,21 +203,55 @@ describe('purgeUser', { concurrency: 1 }, () => {
   });
 
   test('unknown user deletes nothing', async () => {
-    const beforeUsers = await pool.query('SELECT count(*)::int AS n FROM users');
-    const beforeProduct = {};
-    for (const table of PURGE_ORDER) {
-      const res = await pool.query(`SELECT count(*)::int AS n FROM ${quoteIdent(table)}`);
-      beforeProduct[table] = res.rows[0].n;
-    }
-    const result = await purgeUser('00000000-0000-4000-8000-000000000099');
+    const bystander = await seedPerson('bystander', false);
+    const beforeUser = await pool.query(
+      'SELECT id, google_sub FROM users WHERE id = $1',
+      [bystander.id],
+    );
+    const beforeProduct = await productCounts(bystander.id);
+    const beforeSessions = await pool.query(
+      'SELECT count(*)::int AS n FROM auth_sessions WHERE id = $1',
+      [bystander.sessionId],
+    );
+    const beforeTokens = await pool.query(
+      'SELECT count(*)::int AS n FROM auth_refresh_tokens WHERE session_id = $1',
+      [bystander.sessionId],
+    );
+    const beforeLogins = await pool.query(
+      'SELECT count(*)::int AS n FROM auth_login_transactions WHERE google_sub = $1',
+      [bystander.googleSub],
+    );
+
+    const unknownId = crypto.randomUUID();
+    const unknown = await pool.query('SELECT 1 FROM users WHERE id = $1', [unknownId]);
+    assert.equal(unknown.rowCount, 0);
+
+    const result = await purgeUser(unknownId);
     assert.equal(result.userDeleted, false);
     assert.deepEqual(result.deleted, {});
-    const afterUsers = await pool.query('SELECT count(*)::int AS n FROM users');
-    assert.equal(afterUsers.rows[0].n, beforeUsers.rows[0].n);
-    for (const table of PURGE_ORDER) {
-      const res = await pool.query(`SELECT count(*)::int AS n FROM ${quoteIdent(table)}`);
-      assert.equal(res.rows[0].n, beforeProduct[table], `${table} changed`);
-    }
+
+    const afterUser = await pool.query(
+      'SELECT id, google_sub FROM users WHERE id = $1',
+      [bystander.id],
+    );
+    assert.deepEqual(afterUser.rows, beforeUser.rows);
+    assert.deepEqual(await productCounts(bystander.id), beforeProduct);
+
+    const afterSessions = await pool.query(
+      'SELECT count(*)::int AS n FROM auth_sessions WHERE id = $1',
+      [bystander.sessionId],
+    );
+    const afterTokens = await pool.query(
+      'SELECT count(*)::int AS n FROM auth_refresh_tokens WHERE session_id = $1',
+      [bystander.sessionId],
+    );
+    const afterLogins = await pool.query(
+      'SELECT count(*)::int AS n FROM auth_login_transactions WHERE google_sub = $1',
+      [bystander.googleSub],
+    );
+    assert.equal(afterSessions.rows[0].n, beforeSessions.rows[0].n);
+    assert.equal(afterTokens.rows[0].n, beforeTokens.rows[0].n);
+    assert.equal(afterLogins.rows[0].n, beforeLogins.rows[0].n);
   });
 
   test('a failed third delete rolls the earlier deletes back', async () => {
