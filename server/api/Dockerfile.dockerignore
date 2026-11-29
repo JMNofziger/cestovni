@@ -10,8 +10,6 @@
 !server/api/src/**
 !server/api/scripts
 !server/api/scripts/**
-!server/api/test-support
-!server/api/test-support/**
 !db
 !db/migrations
 !db/migrations/*.sql
