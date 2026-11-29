@@ -81,7 +81,21 @@ Exit 0 means deleted, 1 means unknown user or failure, 2 means the input was not
 
 ## Docker image
 
-`Dockerfile` exists and has never been built or run. Do not rely on it until [CES-102](https://linear.app/personal-interests-llc/issue/CES-102) lands. Two known gaps: `scripts/migrate.js` resolves `db/migrations` outside the image (set `MIGRATIONS_DIR` or migrate from a checkout), and the image copies `test-support/`, which holds a fake Google verifier. `CMD` never starts it. Hosted deploy status: [CES-101](https://linear.app/personal-interests-llc/issue/CES-101).
+Build from the repository root so `db/migrations/` is in the context. The image sets `MIGRATIONS_DIR=/app/db/migrations`, runs as user `node`, and does not include `test/` or `test-support/`. It is not published to a registry. Hosted deploy status: [CES-101](https://linear.app/personal-interests-llc/issue/CES-101). The API does not migrate on boot. Migrate, then start it.
+
+```bash
+docker build -f server/api/Dockerfile -t cestovni-api:ci .
+docker run --rm \
+  -e DATABASE_URL=postgresql://<superuser>:<password>@<host>:5432/<db> \
+  cestovni-api:ci node scripts/migrate.js
+docker run --rm -p 8080:8080 \
+  -e DATABASE_URL=postgresql://<dsn_role>:<password>@<host>:5432/<db> \
+  -e JWT_SECRET=... \
+  -e AUTH_ISSUER_URL=https://<public-host> \
+  -e GOOGLE_CLIENT_ID=... \
+  -e GOOGLE_CLIENT_SECRET=... \
+  cestovni-api:ci
+```
 
 ## Run locally
 
