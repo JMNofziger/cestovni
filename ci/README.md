@@ -11,9 +11,10 @@ Stubs and working gates for Cestovni. All `.yml` files are shaped for GitHub Act
 | [`telemetry-gate.py`](telemetry-gate.py) | Validator script invoked by the telemetry-gate workflow | **Live** (client scanner active as of CES-36 / M0-01) | same |
 | [`telemetry-schema.json`](telemetry-schema.json) | JSON Schema for `telemetry-events.v1.yaml`; bans `identifier` / `freetext` | **Live** | same |
 | [`client-build.yml`](client-build.yml) | Flutter test + Android/iOS debug build lanes | **Live** (M0-01) | [ADR 003](../docs/specs/adr/003-mobile-stack.md) |
+| [`portal-tests.yml`](../.github/workflows/portal-tests.yml) | Portal consumption tests on `portal/**` and `tests/math/**` | **Live** — job `portal-test`, Node 22, `npm ci` then `npm test` in `portal/` (CES-109) | [`tests/math/README.md`](../tests/math/README.md) |
 | [`paused/verify-ios-weekly.yml`](paused/verify-ios-weekly.yml) | Native iOS debug build (weekly) | **Paused** (2026-05-17) | [ADR 005](../docs/specs/adr/005-distribution-channels.md) |
 
-**Live GitHub Actions** live under [`.github/workflows/`](../.github/workflows/) (`verify-full.yml`, etc.). Paused workflows are kept under [`paused/`](paused/) so they are not registered.
+**Live GitHub Actions** live under [`.github/workflows/`](../.github/workflows/) (`verify-full.yml`, `portal-tests.yml`, etc.). Paused workflows are kept under [`paused/`](paused/) so they are not registered.
 
 ## Running the telemetry gate locally
 
