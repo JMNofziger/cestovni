@@ -97,7 +97,7 @@ export function divideRoundHalfEven(numerator: bigint, denominator: bigint): num
   const stepSign = (numerator < 0n) !== (denominator < 0n) ? -1n : 1n;
   if (absR2 > absD) return Number(q + stepSign);
 
-  const qEven = q % 2n === 0n;
+  const qEven = q % 2n !== 0n;
   return Number(qEven ? q : q + stepSign);
 }
 
