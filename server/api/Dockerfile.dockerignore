@@ -1,0 +1,15 @@
+# Allow-list for a repo-root build context. BuildKit reads this file beside
+# the Dockerfile. A leading * drops the whole context; parent directories
+# have to be named again or the file exceptions never match.
+*
+!server
+!server/api
+!server/api/package.json
+!server/api/package-lock.json
+!server/api/src
+!server/api/src/**
+!server/api/scripts
+!server/api/scripts/**
+!db
+!db/migrations
+!db/migrations/*.sql

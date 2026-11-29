@@ -15,11 +15,11 @@ Provide a practical continuity path so technical users can run backend services 
 
 ## Prerequisites
 
-- Node 22+ and a checkout of this repo. Migrations run from the checkout ([CES-102](https://linear.app/personal-interests-llc/issue/CES-102) decides whether the Docker image can migrate on its own).
+- Node 22+ and a checkout of this repo, or the API image alone. The image contains `db/migrations` and sets `MIGRATIONS_DIR=/app/db/migrations`, so `node scripts/migrate.js` inside the image applies them. The API process does not migrate on boot.
 - Postgres 15+ (operator-managed).
 - A Google OAuth **web** client owned by the operator (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`). Sign-in is Google-only in managed mode and in self-host mode ([ADR 007](adr/007-identity-provider.md)). This API mints the UUID bearer. Google's subject is stored beside that UUID and is never the RLS `user_id`. Google web clients accept only `http://localhost` or HTTPS redirect URIs, so a phone needs an HTTPS API URL.
 - DNS or local network access for client devices to reach the self-hosted API.
-- Docker is optional. `server/api/Dockerfile` exists. It has never been built ([CES-102](https://linear.app/personal-interests-llc/issue/CES-102)). There is no Compose file.
+- Docker is optional. Build from the repository root: `docker build -f server/api/Dockerfile -t cestovni-api:ci .`. There is no Compose file. The image is not published to a registry. CI builds it in [`.github/workflows/api-image.yml`](../../.github/workflows/api-image.yml).
 
 ## 0. Where to run this (hosting recommendation)
 
@@ -72,12 +72,20 @@ Rate-limit variables are listed in [`server/api/README.md`](../../server/api/REA
 
 ## 2. Migrate
 
-Migrations apply from the checkout with a superuser (or role-creating) `DATABASE_URL`. The API never migrates on boot.
+Migrations apply with a superuser (or role-creating) `DATABASE_URL`. The API never migrates on boot. From a checkout:
 
 ```bash
 cd server/api
 DATABASE_URL=postgresql://<superuser>:<password>@<host>:5432/<db> npm run migrate
 # Expected: "migrate: 2 applied, 0 already recorded" on a new database
+```
+
+From the image, the same script reads `MIGRATIONS_DIR`. The image sets it to `/app/db/migrations`:
+
+```bash
+docker run --rm \
+  -e DATABASE_URL=postgresql://<superuser>:<password>@<host>:5432/<db> \
+  cestovni-api:ci node scripts/migrate.js
 ```
 
 A second run applies nothing. There are no seed data and no `status` command: the `schema_migrations` table lists applied versions. Start the API after migrating:
@@ -148,8 +156,7 @@ The script prints row counts per table and never the id or any token. The DSN ro
 
 - No admin dashboard and no password-reset CLI. Erasure is §5.
 - Sign-in depends on Google even when Postgres and this API run on the operator's host. The operator registers their own OAuth client. There is no bundled password issuer.
-- No `docker compose` file is in the repo, and none is planned for v1. `server/api/Dockerfile` has not been built or run ([CES-102](https://linear.app/personal-interests-llc/issue/CES-102)). Its migration script resolves `db/migrations` outside the image, so run migrations from a checkout or set `MIGRATIONS_DIR`.
-- The API image also copies `test-support/`, which holds a fake Google verifier for tests. The image's `CMD` never starts it. Do not run it on a host ([CES-102](https://linear.app/personal-interests-llc/issue/CES-102) removes it).
+- No `docker compose` file is in the repo, and none is planned for v1. The API image builds from the repository root, runs as user `node`, ships `db/migrations`, and sets `MIGRATIONS_DIR=/app/db/migrations`. It does not contain `test/` or `test-support/`. It is not pushed to a registry. Hosted deploy is [CES-101](https://linear.app/personal-interests-llc/issue/CES-101).
 - One API instance only ([CES-94](https://linear.app/personal-interests-llc/issue/CES-94)).
 - Receipt photos are local-only on client devices; self-host backend has no photo storage.
 - Multi-device live sync (v1.x) is not supported in v1 self-host.

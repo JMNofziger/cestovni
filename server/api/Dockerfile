@@ -1,10 +1,11 @@
 FROM node:22-alpine
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY server/api/package.json server/api/package-lock.json ./
 RUN npm ci --omit=dev
-COPY src/ src/
-COPY scripts/ scripts/
-COPY test-support/ test-support/
+COPY server/api/src/ src/
+COPY server/api/scripts/ scripts/
+COPY db/migrations/ db/migrations/
+ENV MIGRATIONS_DIR=/app/db/migrations
 USER node
 EXPOSE 8080
 CMD ["node", "src/server.js"]
